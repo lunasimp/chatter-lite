@@ -1,0 +1,54 @@
+{
+  "project_info": {
+    "project_number": "791245273336",
+    "project_id": "chatterlite-4ca51",
+    "storage_bucket": "chatterlite-4ca51.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:791245273336:android:fc320b6c37e81e430ca30d",
+        "android_client_info": {
+          "package_name": "com.example.chatter_lite"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "791245273336-2i79n70fl4215jgmvl0urhdrb7ilkck3.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.chatter_lite",
+            "certificate_hash": "15deb373d004cc3f418ca6c526fc276a11337db8"
+          }
+        },
+        {
+          "client_id": "791245273336-s5u1k92o4v2nvtqdemcosmqhupcfbhiq.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyApdr-v8jf9PThYrNM62f4TpaBN5cB1FmA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "791245273336-s5u1k92o4v2nvtqdemcosmqhupcfbhiq.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "791245273336-t2emv80rd5clt5s8jv15j0n1fs28a4eo.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.example.chatterLite"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

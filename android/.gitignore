@@ -12,3 +12,10 @@ GeneratedPluginRegistrant.java
 key.properties
 **/*.keystore
 **/*.jks
+
+/build/
+.dart_tool/
+.packages
+ios/Flutter/Generated.xcconfig
+android/key.properties
+**/*.g.dart
