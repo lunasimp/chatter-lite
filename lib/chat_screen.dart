@@ -8,6 +8,12 @@ import 'package:image_picker/image_picker.dart';
 import 'dart:io';
 import 'package:provider/provider.dart'; // For theme switching
 import 'theme_provider.dart';
+import 'dart:async';
+import 'manage_channels_screen.dart';
+import 'profile_screen.dart';
+import 'package:emoji_picker_flutter/emoji_picker_flutter.dart';
+import 'widgets/message_bubble.dart';
+import 'widgets/chat_drawer.dart';
 
 class ChatScreen extends StatefulWidget {
   const ChatScreen({super.key});
@@ -20,9 +26,33 @@ class _ChatScreenState extends State<ChatScreen> {
   final TextEditingController _messageController = TextEditingController();
   String _currentChannel = 'general';
   bool _isLoading = false; // <--- ADD THIS LINE HERE
+  Timer? _typingTimer;
+  bool _isTypingLocal = false;
+  bool _isAdmin = false;
+  bool _showEmojiPicker = false;
+  final FocusNode _focusNode = FocusNode();
+  String? _replyMessageId;
+  String? _replySender;
+  String? _replyText;
+  String? _replyImageUrl;
 
   // Get the current user instance once
   final User? currentUser = FirebaseAuth.instance.currentUser;
+
+  @override
+  void initState() {
+    super.initState();
+    _checkAdminStatus();
+
+    // Listen for keyboard pops
+    _focusNode.addListener(() {
+      if (_focusNode.hasFocus) {
+        setState(() {
+          _showEmojiPicker = false;
+        });
+      }
+    });
+  }
 
   Future<void> _logout() async {
     await FirebaseAuth.instance.signOut();
@@ -33,11 +63,11 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  // 1. The Send Message Function
   Future<void> _sendMessage() async {
+    final freshUser = FirebaseAuth.instance.currentUser;
     final text = _messageController.text.trim();
-    if (text.isEmpty) return; // Don't send empty messages
-    // --- NEW VALIDATION RULE ---
+    if (text.isEmpty) return;
+
     if (text.length > 500) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -47,59 +77,139 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
         );
       }
-      return; // Stop the function from sending the message
+      return;
     }
-    // Clear the text field immediately for good UX
+
+    // 1. Clear the text field
     _messageController.clear();
 
+    // 2. FORCE TYPING STATUS TO FALSE HERE
+    _updateTypingStatus(false);
+
     try {
-      // Push the message payload to Firestore
       await FirebaseFirestore.instance
           .collection('channels')
           .doc(_currentChannel)
           .collection('messages')
           .add({
             'text': text,
-            'senderId': currentUser?.uid,
-            'senderName': currentUser?.displayName ?? 'Student',
-            'timestamp':
-                FieldValue.serverTimestamp(), // Let Google's servers set the exact time
+            'senderId': freshUser?.uid,
+            'senderName': freshUser?.displayName ?? 'Student',
+            'senderPhotoUrl': freshUser?.photoURL,
+            'timestamp': FieldValue.serverTimestamp(),
+            if (_replyMessageId != null) 'replyMessageId': _replyMessageId,
+            if (_replySender != null) 'replySender': _replySender,
+            if (_replyText != null) 'replyText': _replyText,
+            if (_replyImageUrl != null) 'replyImageUrl': _replyImageUrl,
           });
+      _cancelReply();
     } catch (e) {
-      print('Error sending message: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Failed to send message: $e')));
-      }
+      // ... your error handling ...
+    }
+  }
+
+  // --- NEW: Add or Update a Reaction ---
+  Future<void> _addReaction(String messageId, String emoji) async {
+    if (currentUser == null) return;
+
+    try {
+      await FirebaseFirestore.instance
+          .collection('channels')
+          .doc(_currentChannel)
+          .collection('messages')
+          .doc(messageId)
+          .set({
+            // We use 'set' with merge: true so we don't overwrite the whole document
+            'reactions': {currentUser!.uid: emoji},
+          }, SetOptions(merge: true));
+    } catch (e) {
+      print("Error adding reaction: $e");
     }
   }
 
   // 1. Show the Action Menu (Edit/Delete)
-  void _showOptions(String docId, String currentText) {
+  // Update the parameters to include `isMe`
+  // Added 'senderName' to the parameters so we know who we are replying to!
+  void _showOptions(
+    String messageId,
+    String currentText,
+    bool isMe,
+    String senderName,
+    String? imageUrl,
+  ) {
     showModalBottomSheet(
       context: context,
-      builder: (context) => Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          ListTile(
-            leading: const Icon(Icons.edit, color: Colors.blue),
-            title: const Text('Edit Message'),
-            onTap: () {
-              Navigator.pop(context);
-              _showEditDialog(docId, currentText);
-            },
+      builder: (context) {
+        return SafeArea(
+          child: Wrap(
+            children: [
+              // --- 1. QUICK REACTION BAR ---
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12.0),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: ['❤️', '😂', '😮', '😢', '👍', '🔥'].map((emoji) {
+                    return GestureDetector(
+                      onTap: () {
+                        Navigator.pop(context);
+                        _addReaction(messageId, emoji);
+                      },
+                      child: Text(emoji, style: const TextStyle(fontSize: 28)),
+                    );
+                  }).toList(),
+                ),
+              ),
+              const Divider(),
+
+              // --- 2. Reply Button (Everyone can see this) ---
+              ListTile(
+                leading: const Icon(Icons.reply, color: Colors.green),
+                title: const Text('Reply'),
+                onTap: () {
+                  Navigator.pop(context);
+                  setState(() {
+                    _replyMessageId = messageId;
+                    _replySender = senderName;
+                    _replyText = currentText.isEmpty ? '📷 Photo' : currentText;
+                    _replyImageUrl = imageUrl;
+                  });
+                  _focusNode.requestFocus();
+                },
+              ),
+
+              // --- 3. Edit Button (Only Sender can see this) ---
+              if (isMe)
+                ListTile(
+                  leading: const Icon(Icons.edit, color: Colors.blue),
+                  title: const Text('Edit Message'),
+                  onTap: () {
+                    Navigator.pop(context);
+                    _showEditDialog(messageId, currentText);
+                  },
+                ),
+
+              // --- 4. Delete Button (Sender OR Admin can see this) ---
+              if (isMe || _isAdmin)
+                ListTile(
+                  leading: const Icon(Icons.delete, color: Colors.red),
+                  title: const Text(
+                    'Delete Message',
+                    style: TextStyle(color: Colors.red),
+                  ),
+                  onTap: () async {
+                    Navigator.pop(context);
+                    await FirebaseFirestore.instance
+                        .collection('channels')
+                        .doc(_currentChannel)
+                        .collection('messages')
+                        .doc(messageId)
+                        .delete();
+                  },
+                ),
+            ],
           ),
-          ListTile(
-            leading: const Icon(Icons.delete, color: Colors.red),
-            title: const Text('Delete Message'),
-            onTap: () {
-              Navigator.pop(context);
-              _confirmDelete(docId);
-            },
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -171,6 +281,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _pickAndSendImage() async {
+    final freshUser = FirebaseAuth.instance.currentUser;
     final picker = ImagePicker();
 
     // 1. Open the gallery to pick an image
@@ -215,8 +326,9 @@ class _ChatScreenState extends State<ChatScreen> {
             .add({
               'text': '', // No text for image messages
               'imageUrl': imageUrl,
-              'senderId': currentUser?.uid,
-              'senderName': currentUser?.displayName ?? 'Student',
+              'senderId': freshUser?.uid,
+              'senderName': freshUser?.displayName ?? 'Student',
+              'senderPhotoUrl': freshUser?.photoURL,
               'timestamp': FieldValue.serverTimestamp(),
               'isEdited': false,
             });
@@ -238,6 +350,85 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  Future<void> _updateTypingStatus(bool isTyping) async {
+    if (currentUser == null) return;
+
+    await FirebaseFirestore.instance
+        .collection('channels')
+        .doc(_currentChannel)
+        .collection('typing')
+        .doc(currentUser!.uid)
+        .set({
+          'userName': currentUser!.displayName ?? 'Student',
+          'isTyping': isTyping,
+          'lastActive': FieldValue.serverTimestamp(),
+        });
+  }
+
+  void _onTypingChanged() {
+    // If not already marked as typing, update the DB
+    if (!_isTypingLocal) {
+      _isTypingLocal = true;
+      _updateTypingStatus(true);
+    }
+
+    // Reset the timer every time a key is pressed
+    _typingTimer?.cancel();
+    _typingTimer = Timer(const Duration(seconds: 2), () {
+      // After 2 seconds of silence, set typing to false
+      _isTypingLocal = false;
+      _updateTypingStatus(false);
+    });
+  }
+
+  // 3. Fetch the role from Firestore
+  Future<void> _checkAdminStatus() async {
+    if (currentUser == null) return;
+    final doc = await FirebaseFirestore.instance
+        .collection('users')
+        .doc(currentUser!.uid)
+        .get();
+
+    if (doc.exists && doc.data()!['role'] == 'admin') {
+      if (mounted) {
+        setState(() {
+          _isAdmin = true;
+        });
+      }
+    }
+  }
+
+  void _toggleEmojiPicker() {
+    setState(() {
+      _showEmojiPicker = !_showEmojiPicker;
+      if (_showEmojiPicker) {
+        // Hide the native keyboard when showing emojis
+        FocusManager.instance.primaryFocus?.unfocus();
+      } else {
+        // Show the native keyboard when hiding emojis
+        _focusNode.requestFocus();
+      }
+    });
+  }
+
+  void _cancelReply() {
+    setState(() {
+      _replyMessageId = null;
+      _replySender = null;
+      _replyText = null;
+      _replyImageUrl = null;
+    });
+  }
+
+  @override
+  void dispose() {
+    _typingTimer?.cancel();
+    _updateTypingStatus(false);
+    _messageController.dispose();
+    _focusNode.dispose(); // <--- ADD THIS
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -249,55 +440,14 @@ class _ChatScreenState extends State<ChatScreen> {
           IconButton(icon: const Icon(Icons.logout), onPressed: _logout),
         ],
       ),
-      drawer: Drawer(
-        child: ListView(
-          padding: EdgeInsets.zero,
-          children: [
-            UserAccountsDrawerHeader(
-              decoration: const BoxDecoration(color: Colors.blue),
-              accountName: Text(currentUser?.displayName ?? 'Developer'),
-              accountEmail: Text(currentUser?.email ?? ''),
-              currentAccountPicture: CircleAvatar(
-                backgroundImage: currentUser?.photoURL != null
-                    ? NetworkImage(currentUser!.photoURL!)
-                    : null,
-                child: currentUser?.photoURL == null
-                    ? const Icon(Icons.person)
-                    : null,
-              ),
-            ),
-            ListTile(
-              leading: const Icon(Icons.tag),
-              title: const Text('general'),
-              onTap: () {
-                setState(() => _currentChannel = 'general');
-                Navigator.pop(context);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.tag),
-              title: const Text('study'),
-              onTap: () {
-                setState(() => _currentChannel = 'study');
-                Navigator.pop(context);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.dark_mode),
-              title: const Text('Dark Mode'),
-              trailing: Consumer<ThemeProvider>(
-                builder: (context, themeProvider, child) {
-                  return Switch(
-                    value: themeProvider.isDarkMode,
-                    onChanged: (value) {
-                      themeProvider.toggleTheme(value);
-                    },
-                  );
-                },
-              ),
-            ),
-          ],
-        ),
+      // Look how clean this is now!
+      drawer: ChatDrawer(
+        currentChannel: _currentChannel,
+        onChannelSelected: (newChannel) {
+          setState(() {
+            _currentChannel = newChannel;
+          });
+        },
       ),
       body: Column(
         children: [
@@ -352,7 +502,13 @@ class _ChatScreenState extends State<ChatScreen> {
                         messageData['isEdited'] ?? false; // Get edited status
                     final imageUrl =
                         messageData['imageUrl']; // Extract from Firestore
-
+                    final senderPhotoUrl =
+                        messageData['senderPhotoUrl']; // Extract it
+                    final replySender = messageData['replySender'];
+                    final replyText = messageData['replyText'];
+                    final replyImageUrl = messageData['replyImageUrl'];
+                    final reactions =
+                        messageData['reactions'] as Map<String, dynamic>?;
                     // --- NEW TIME LOGIC ---
                     String formattedTime = '';
                     // Check if timestamp exists (it might be null for a split second while sending)
@@ -374,15 +530,29 @@ class _ChatScreenState extends State<ChatScreen> {
                       formattedTime = '$hour:$minute';
                     }
 
+                    // Inside your ListView.builder:
                     return MessageBubble(
                       sender: messageSender,
                       text: messageText,
                       isMe: isMe,
+                      isAdmin: _isAdmin, // 1. Pass the admin status down
                       imageUrl: imageUrl,
+                      senderPhotoUrl: senderPhotoUrl,
                       time: formattedTime,
-                      isEdited: isEdited, // Pass it
-                      onLongPress: () =>
-                          _showOptions(messageId, messageText), // Pass it
+                      isEdited: isEdited,
+                      replySender: replySender, // <--- Pass it
+                      replyText: replyText, // <--- Pass it
+                      replyImageUrl: replyImageUrl,
+                      reactions: reactions,
+                      // 2. Pass 'isMe' into the options menu so it knows whether to show "Edit"
+                      // Inside your ListView.builder:
+                      onLongPress: () => _showOptions(
+                        messageId,
+                        messageText,
+                        isMe,
+                        messageSender,
+                        imageUrl,
+                      ),
                     );
                   },
                 );
@@ -390,24 +560,143 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           ),
 
-          // 3. The Input Area (Updated with Image Button)
+          // --- NEW: Typing Indicator Stream ---
+          StreamBuilder<QuerySnapshot>(
+            stream: FirebaseFirestore.instance
+                .collection('channels')
+                .doc(_currentChannel)
+                .collection('typing')
+                .where(
+                  'isTyping',
+                  isEqualTo: true,
+                ) // Only get people who are typing
+                .snapshots(),
+            builder: (context, snapshot) {
+              if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
+                return const SizedBox.shrink(); // Hide if no one is typing
+              }
+
+              // Filter out our own typing status
+              final typingUsers = snapshot.data!.docs
+                  .where((doc) => doc.id != currentUser?.uid)
+                  .map((doc) => doc['userName'] as String)
+                  .toList();
+
+              if (typingUsers.isEmpty) return const SizedBox.shrink();
+
+              String text = typingUsers.length == 1
+                  ? '${typingUsers[0]} is typing...'
+                  : '${typingUsers.length} people are typing...';
+
+              return Container(
+                alignment: Alignment.centerLeft,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 4,
+                ),
+                child: Text(
+                  text,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontStyle: FontStyle.italic,
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? Colors.white60
+                        : Colors.black54,
+                  ),
+                ),
+              );
+            },
+          ),
+          // --- End of Typing Indicator ---
+          // --- NEW: Reply Banner ---
+          if (_replyMessageId != null)
+            Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 16.0,
+                vertical: 8.0,
+              ),
+              color: Theme.of(context).brightness == Brightness.dark
+                  ? Colors.grey[850]
+                  : Colors.grey[200],
+              child: Row(
+                children: [
+                  const Icon(Icons.reply, color: Colors.blue),
+                  const SizedBox(width: 8),
+                  // --- SHOW THUMBNAIL IN BANNER ---
+                  if (_replyImageUrl != null)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8.0),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: Image.network(
+                          _replyImageUrl!,
+                          width: 35,
+                          height: 35,
+                          fit: BoxFit.cover,
+                        ),
+                      ),
+                    ),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Replying to $_replySender',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: Colors.blue,
+                            fontSize: 12,
+                          ),
+                        ),
+                        Text(
+                          _replyText!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close, size: 20),
+                    onPressed: _cancelReply, // Let the user cancel the reply
+                  ),
+                ],
+              ),
+            ),
+
+          // ... your existing Input Area Container ...
+          // 3. The Input Area (Updated with Emoji Button)
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 8.0),
-            color: Colors.white,
+            color: Theme.of(context).brightness == Brightness.dark
+                ? Colors.grey[900]
+                : Colors.white,
             child: Row(
               children: [
-                // --- ADD THE IMAGE BUTTON HERE (LEFT SIDE) ---
+                // --- NEW EMOJI TOGGLE BUTTON ---
+                IconButton(
+                  icon: Icon(
+                    _showEmojiPicker
+                        ? Icons.keyboard
+                        : Icons.emoji_emotions_outlined,
+                    color: Colors.blue,
+                  ),
+                  onPressed: _toggleEmojiPicker,
+                ),
+
+                // Image Upload Button
                 IconButton(
                   icon: const Icon(Icons.photo, color: Colors.blue),
-                  onPressed: _isLoading
-                      ? null
-                      : _pickAndSendImage, // Disable if uploading
+                  onPressed: _isLoading ? null : _pickAndSendImage,
                 ),
 
                 Expanded(
                   child: TextField(
                     controller: _messageController,
-                    enabled: !_isLoading, // Disable typing if uploading
+                    focusNode: _focusNode, // <--- 1. ATTACH THE FOCUS NODE HERE
+                    onChanged: (_) => _onTypingChanged(),
+                    enabled: !_isLoading,
                     decoration: InputDecoration(
                       hintText: _isLoading
                           ? 'Uploading...'
@@ -425,7 +714,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
                 const SizedBox(width: 8.0),
 
-                // The Send Button (Right Side)
+                // The Send Button
                 CircleAvatar(
                   backgroundColor: Colors.blue,
                   child: _isLoading
@@ -444,118 +733,40 @@ class _ChatScreenState extends State<ChatScreen> {
               ],
             ),
           ),
-        ],
-      ),
-    );
-  }
-}
 
-class MessageBubble extends StatelessWidget {
-  final String sender;
-  final String text;
-  final String? imageUrl;
-  final bool isMe;
-  final String time;
-  final bool isEdited;
-  final VoidCallback? onLongPress;
-
-  const MessageBubble({
-    super.key,
-    required this.sender,
-    required this.text,
-    this.imageUrl,
-    required this.isMe,
-    required this.time,
-    this.isEdited = false,
-    this.onLongPress,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    // 1. Check if we are currently in Dark Mode
-    final bool isDarkMode = Theme.of(context).brightness == Brightness.dark;
-    final bool hasImage = imageUrl != null && imageUrl!.isNotEmpty;
-
-    return GestureDetector(
-      onLongPress: isMe ? onLongPress : null,
-      child: Padding(
-        padding: const EdgeInsets.all(10.0),
-        child: Column(
-          crossAxisAlignment: isMe
-              ? CrossAxisAlignment.end
-              : CrossAxisAlignment.start,
-          children: [
-            // Sender & Time
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  sender,
-                  style: TextStyle(
-                    fontSize: 12.0,
-                    // Adaptive color for name: lighter in dark mode, darker in light mode
-                    color: isDarkMode ? Colors.white70 : Colors.black54,
+          // --- 4. THE ACTUAL EMOJI PICKER ---
+          // This only shows up if _showEmojiPicker is true!
+          if (_showEmojiPicker)
+            SizedBox(
+              height: 250, // Standard keyboard height
+              child: EmojiPicker(
+                textEditingController:
+                    _messageController, // Automatically inserts emojis into the text field!
+                onEmojiSelected: (category, emoji) {
+                  _onTypingChanged(); // Trigger typing indicator when they pick an emoji
+                },
+                config: Config(
+                  bottomActionBarConfig: const BottomActionBarConfig(
+                    showSearchViewButton: false,
+                  ),
+                  categoryViewConfig: CategoryViewConfig(
+                    backgroundColor:
+                        Theme.of(context).brightness == Brightness.dark
+                        ? Colors.grey[900]!
+                        : Colors.white,
+                    indicatorColor: Colors.blue,
+                    iconColorSelected: Colors.blue,
+                  ),
+                  emojiViewConfig: EmojiViewConfig(
+                    backgroundColor:
+                        Theme.of(context).brightness == Brightness.dark
+                        ? Colors.grey[900]!
+                        : Colors.white,
                   ),
                 ),
-                const SizedBox(width: 8),
-                Text(
-                  "$time${isEdited ? ' (edited)' : ''}",
-                  style: TextStyle(
-                    fontSize: 10.0,
-                    // Adaptive color for timestamp
-                    color: isDarkMode ? Colors.white38 : Colors.black38,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Material(
-              elevation: hasImage ? 0 : 2.0,
-              color: hasImage
-                  ? Colors.transparent
-                  : (isMe
-                        ? Colors.blue
-                        // Adaptive bubble color: Dark grey for others in dark mode
-                        : (isDarkMode ? Colors.grey[800] : Colors.grey[200])),
-              borderRadius: BorderRadius.circular(20),
-              child: Padding(
-                padding: hasImage
-                    ? EdgeInsets.zero
-                    : const EdgeInsets.symmetric(
-                        vertical: 10.0,
-                        horizontal: 16.0,
-                      ),
-                child: hasImage
-                    ? ClipRRect(
-                        borderRadius: BorderRadius.circular(15),
-                        child: Image.network(
-                          imageUrl!,
-                          width: 250,
-                          fit: BoxFit.contain,
-                          loadingBuilder: (context, child, loadingProgress) {
-                            if (loadingProgress == null) return child;
-                            return const SizedBox(
-                              width: 250,
-                              height: 150,
-                              child: Center(child: CircularProgressIndicator()),
-                            );
-                          },
-                        ),
-                      )
-                    : Text(
-                        text,
-                        style: TextStyle(
-                          fontSize: 15.0,
-                          // Adaptive text color: White for 'me' and light text for 'others' in dark mode
-                          color: isMe
-                              ? Colors.white
-                              : (isDarkMode ? Colors.white : Colors.black87),
-                        ),
-                      ),
               ),
             ),
-          ],
-        ),
+        ],
       ),
     );
   }

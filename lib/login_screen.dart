@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:google_sign_in/google_sign_in.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'chat_screen.dart';
+
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -65,6 +67,34 @@ class _LoginScreenState extends State<LoginScreen> {
       // 7. Sign in to Firebase with the new credential
       final UserCredential userCredential = 
           await FirebaseAuth.instance.signInWithCredential(credential);
+      final User? user = userCredential.user;
+
+      // --- NEW: PHASE 1 DATABASE REGISTRATION ---
+      if (user != null) {
+        final userDocRef = FirebaseFirestore.instance.collection('users').doc(user.uid);
+        final docSnapshot = await userDocRef.get();
+
+        if (!docSnapshot.exists) {
+          // FIRST TIME LOGIN: Create the user profile in Firestore
+          await userDocRef.set({
+            'uid': user.uid,
+            'email': user.email ?? 'No Email',
+            'displayName': user.displayName ?? 'Student',
+            'photoUrl': user.photoURL ?? '',
+            'createdAt': FieldValue.serverTimestamp(),
+            'lastActive': FieldValue.serverTimestamp(),
+            'role': 'member', // Everyone starts as a member!
+          });
+          print("New user created in Firestore!");
+        } else {
+          // RETURNING USER: Update their last active timestamp
+          await userDocRef.update({
+            'lastActive': FieldValue.serverTimestamp(),
+          });
+          print("Existing user logged in. Timestamp updated.");
+        }
+      }
+      // --- END OF NEW CODE ---
 
       // SUCCESS!
       if (mounted) {
@@ -74,7 +104,7 @@ class _LoginScreenState extends State<LoginScreen> {
             backgroundColor: Colors.green,
           ),
         );
-        // TODO: Route to Main Chat Screen here
+        
         // Route to the Main Chat Screen and remove the Login Screen from history
         Navigator.of(context).pushReplacement(
           MaterialPageRoute(builder: (context) => const ChatScreen()),
